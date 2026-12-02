@@ -282,6 +282,7 @@ protected:
 	sdl::Gamepad *sdl_gamecontroller = NULL;
 
 	uint8 get_key(bool notify_texthook = true);
+	uint8 get_live_key();
 	void wait_key_release(uint8_t mask = 0xff);
 	void get_cursor(int* x, int* y);
 	void set_cursor(int x, int y);

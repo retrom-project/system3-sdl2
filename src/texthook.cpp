@@ -12,28 +12,6 @@
 
 namespace {
 
-#ifdef __EMSCRIPTEN__
-
-class EmscriptenTextHookHandler {
-public:
-	void character(int page, int c) {
-		EM_ASM(xsystem35.texthook.message(String.fromCharCode($0)), c);
-	}
-	void newline(void) {
-		EM_ASM(xsystem35.texthook.newline());
-	}
-	void nextpage(void) {
-		EM_ASM(xsystem35.texthook.nextpage());
-	}
-	void keywait(void) {
-		EM_ASM(xsystem35.texthook.keywait());
-	}
-};
-EmscriptenTextHookHandler handler_;
-EmscriptenTextHookHandler* handler = &handler_;
-
-#else  // __EMSCRIPTEN__
-
 class TextHookHandler {
 public:
 	virtual void character(int page, int c) = 0;
@@ -132,8 +110,6 @@ private:
 } copy;
 
 TextHookHandler *handler = &none;
-
-#endif  // __EMSCRIPTEN__
 
 std::unordered_set<int> suppression_set;
 enum {

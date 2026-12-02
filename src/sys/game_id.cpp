@@ -3,6 +3,9 @@
 #include "game_id.h"
 #include "fileio.h"
 #include "config.h"
+#ifdef __EMSCRIPTEN__
+#include "retrom_host.h"
+#endif
 
 // ADISK.DATの先頭256bytes
 // SYSTEM1
@@ -231,12 +234,20 @@ GameId::GameId(const Config& config)
 		entry = lookup(crc32_a, crc32_b);
 		if (crc32_a && !entry) {
 			WARNING("Cannot determine game id. crc32_a: %08x, crc32_b: %08x", crc32_a, crc32_b);
+#ifdef __EMSCRIPTEN__
+			retrom_show_dialog(
+				RETROM_DIALOG_INFO, "system3",
+				"Unable to determine game ID.\n"
+				"If you are running a modified game, please specify 'game = <original-game-id>' in system3.ini.\n"
+				"See README.md for more information.");
+#else
 			SDL_ShowSimpleMessageBox(
 				SDL_MESSAGEBOX_WARNING, "system3",
 				"Unable to determine game ID.\n"
 				"If you are running a modified game, please specify 'game = <original-game-id>' in system3.ini.\n"
 				"See README.md for more information.",
 				NULL);
+#endif
 		}
 	}
 	if (entry) {

@@ -60,11 +60,9 @@ private:
 	const GameId& game_id;
 	int cd_track[100];	// Z
 
-#ifndef __EMSCRIPTEN__
 	bool load_playlist(const char* path);
 
 	std::vector<const char*> playlist;
-#endif
 };
 
 #endif

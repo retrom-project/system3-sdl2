@@ -1,8 +1,10 @@
 #ifndef MUSIC_DECODER_H_
 #define MUSIC_DECODER_H_
 
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 #include "sdl_compat.h"
 
 struct DecodedChunk {
@@ -20,5 +22,7 @@ public:
 };
 
 std::unique_ptr<MusicDecoder> create_music_decoder(const std::string& path);
+std::unique_ptr<MusicDecoder> create_music_decoder_from_memory(
+	const std::string& path_hint, std::vector<uint8_t> data);
 
 #endif // MUSIC_DECODER_H_

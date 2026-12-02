@@ -1,4 +1,7 @@
 out
+build/
+dist/
+platform/retrom/node_modules/
 android/.gradle
 android/.idea/
 android/app/.cxx/

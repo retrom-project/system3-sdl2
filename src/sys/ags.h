@@ -44,6 +44,9 @@ public:
 	bool get_scanline_mode() const { return scanline_texture; }
 	void set_scanline_mode(bool enable);
 	bool save_screenshot(const char* path);
+#ifdef __EMSCRIPTEN__
+	void capture_rgba(uint8_t** out_rgba, int* out_w, int* out_h) const;
+#endif
 
 	int scroll = 0;
 	int window_width, window_height;

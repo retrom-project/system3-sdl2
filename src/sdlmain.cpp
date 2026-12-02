@@ -17,6 +17,8 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/html5.h>
+#include "retrom_host.h"
+#include "retrom_wasmfs.h"
 #endif
 #ifdef __SWITCH__
 #include <switch.h>
@@ -42,23 +44,22 @@ SDL_Window* create_window(const Config& config, const GameId& game_id)
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
 #endif
 #ifdef __EMSCRIPTEN__
-	// Stop SDL from calling emscripten_sleep() in functions that are called
-	// indirectly, which does not work with ASYNCIFY_IGNORE_INDIRECT=1. For
-	// details, see https://github.com/emscripten-core/emscripten/issues/10746.
 	SDL_SetHint(SDL_HINT_EMSCRIPTEN_ASYNCIFY, "0");
+	SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
 #endif
 
 #ifdef __ANDROID__
 	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 	SDL_WindowFlags flags = SDL_WINDOW_FULLSCREEN;
+#elif defined(__EMSCRIPTEN__)
+	SDL_WindowFlags flags = static_cast<SDL_WindowFlags>(0);
 #else
 	SDL_WindowFlags flags = config.fullscreen ?
 		sdl::WINDOW_FULLSCREEN : SDL_WINDOW_RESIZABLE;
 #endif
 
 #ifdef __EMSCRIPTEN__
-	EM_ASM_ARGS({ xsystem35.shell.setWindowTitle(UTF8ToString($0), UTF8ToString($1)); }, title.c_str(), game_id.name);
 	const char *window_title = NULL;  // Don't let SDL change document.title
 #else
 	const char *window_title = title.c_str();
@@ -72,6 +73,9 @@ uint32_t sdl_custom_event_type;
 
 int main(int argc, char *argv[])
 {
+#ifdef __EMSCRIPTEN__
+	retrom_wasmfs_init();
+#endif
 #ifdef __SWITCH__
 	romfsInit();
 #endif
@@ -81,13 +85,6 @@ int main(int argc, char *argv[])
 		return 0;
 	}
 	GameId game_id(config);
-
-	g_window = create_window(config, game_id);
-	g_renderer = sdl::CreateRenderer(g_window);
-	sdl_custom_event_type = SDL_RegisterEvents(1);
-
-	// system3 初期化
-	g_nact.reset(NACT::create(config, game_id));
 
 	if (!config.save_dir.empty()) {
 		std::string path = config.save_dir;
@@ -105,11 +102,18 @@ int main(int argc, char *argv[])
 		FILEIO::set_savedir(path);
 	}
 
+	g_window = create_window(config, game_id);
+	g_renderer = sdl::CreateRenderer(g_window);
+	sdl_custom_event_type = SDL_RegisterEvents(1);
+
+	// system3 初期化
+	g_nact.reset(NACT::create(config, game_id));
+
 #ifdef __EMSCRIPTEN__
 	// Prevent SDL from calling emscripten_exit_fullscreen on visibilitychange
+	// or showing native beforeunload prompts on host shutdown.
 	emscripten_set_visibilitychange_callback(NULL, 0, NULL);
-
-	EM_ASM( xsystem35.shell.windowSizeChanged(); );
+	emscripten_set_beforeunload_callback(NULL, NULL);
 #endif
 
 	texthook_set_mode(config.texthook_mode);
@@ -127,6 +131,10 @@ int main(int argc, char *argv[])
 	while (g_nact) {
 		exit_code = g_nact->mainloop();
 		g_nact.reset();
+#ifdef __EMSCRIPTEN__
+		if (retrom_is_shutting_down())
+			break;
+#endif
 		if (exit_code == NACT_RESTART)
 			g_nact.reset(NACT::create(config, game_id));
 	}
@@ -134,6 +142,10 @@ int main(int argc, char *argv[])
 	SDL_DestroyRenderer(g_renderer);
 	SDL_DestroyWindow(g_window);
 	SDL_Quit();
+
+#ifdef __EMSCRIPTEN__
+	retrom_notify_exit(exit_code);
+#endif
 
 #ifdef __SWITCH__
 	romfsExit();
@@ -147,8 +159,17 @@ int main(int argc, char *argv[])
 	va_list args;
 	va_start(args, format);
 	vsnprintf(buf, sizeof buf, format, args);
+	va_end(args);
 	SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Fatal Error: %s", buf);
+#ifdef __EMSCRIPTEN__
+	if (retrom_get_frame_count() > 0 && !retrom_is_shutting_down()) {
+		retrom_show_dialog(RETROM_DIALOG_ERROR, "system3", buf);
+	}
+	retrom_notify_error(buf);
+	retrom_notify_exit(1);
+#else
 	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "system3", buf, g_window);
+#endif
 	exit(1);
 }
 
@@ -171,7 +192,8 @@ extern "C"
 EMSCRIPTEN_KEEPALIVE
 void sys_restart()
 {
-	g_nact->quit(NACT_RESTART);
+	if (g_nact)
+		g_nact->quit(NACT_RESTART);
 }
 
 #endif

@@ -14,6 +14,7 @@
 #endif
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include "retrom_wasmfs.h"
 #endif
 
 std::string FILEIO::savedir = ".";
@@ -26,22 +27,57 @@ std::string savefile_name(int index) {
 	return name;
 }
 
-std::string FindFile(const std::string& dir, const char* filename) {
-	std::string path = dir + "/" + filename;
-
-#ifndef _WIN32
-	// Case-insensitive search for files in `dir`.
-	DIR* d = opendir(dir.c_str());
-	if (!d)
-		return path;
-
-	while (struct dirent* entry = readdir(d)) {
-		if (strcasecmp(filename, entry->d_name) == 0)
-			path = dir + "/" + entry->d_name;
+std::string NormalizeSlashes(const char* filename) {
+	std::string out(filename ? filename : "");
+	for (char& ch : out) {
+		if (ch == '\\')
+			ch = '/';
 	}
-	closedir(d);
+	while (out.size() >= 2 && out[0] == '.' && out[1] == '/') {
+		out.erase(0, 2);
+	}
+	return out;
+}
+
+std::string FindFile(const std::string& dir, const char* filename) {
+	std::string norm = NormalizeSlashes(filename);
+	if (!norm.empty() && norm[0] == '/')
+		return norm;
+
+#ifdef __EMSCRIPTEN__
+	// Retrom WASMFS /game and /save backends resolve path segments case-insensitively.
+	return dir + "/" + norm;
+#elif !defined(_WIN32)
+	// Case-insensitive segment-by-segment resolution (supports subpaths like bgm/02.mp3).
+	std::string cur = dir;
+	size_t pos = 0;
+	while (pos < norm.size()) {
+		size_t slash = norm.find('/', pos);
+		std::string part = (slash == std::string::npos)
+			? norm.substr(pos)
+			: norm.substr(pos, slash - pos);
+		if (!part.empty() && part != ".") {
+			std::string matched = part;
+			DIR* d = opendir(cur.c_str());
+			if (d) {
+				while (struct dirent* entry = readdir(d)) {
+					if (strcasecmp(part.c_str(), entry->d_name) == 0) {
+						matched = entry->d_name;
+						break;
+					}
+				}
+				closedir(d);
+			}
+			cur += "/" + matched;
+		}
+		if (slash == std::string::npos)
+			break;
+		pos = slash + 1;
+	}
+	return cur;
+#else
+	return dir + "/" + norm;
 #endif
-	return path;
 }
 
 } // namespace
@@ -63,7 +99,7 @@ FILEIO::~FILEIO(void)
 	fclose(fp);
 #ifdef __EMSCRIPTEN__
 	if (mode_ & FILEIO_WRITE_BINARY)
-		EM_ASM( xsystem35.shell.syncfs(); );
+		retrom_save_flush_all();
 #endif
 }
 
