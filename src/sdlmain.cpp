@@ -139,9 +139,17 @@ int main(int argc, char *argv[])
 			g_nact.reset(NACT::create(config, game_id));
 	}
 
+#ifdef __EMSCRIPTEN__
+	if (!retrom_is_shutting_down()) {
+		SDL_DestroyRenderer(g_renderer);
+		SDL_DestroyWindow(g_window);
+		SDL_Quit();
+	}
+#else
 	SDL_DestroyRenderer(g_renderer);
 	SDL_DestroyWindow(g_window);
 	SDL_Quit();
+#endif
 
 #ifdef __EMSCRIPTEN__
 	retrom_notify_exit(exit_code);

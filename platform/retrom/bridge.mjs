@@ -82,6 +82,13 @@ export async function create(options) {
 
   const doc = canvas.ownerDocument || document;
   canvas.id = "canvas";
+  canvas.tabIndex = 0;
+  canvas.style.outline = "none";
+  const focusCanvas = () => {
+    try { canvas.focus({preventScroll: true}); } catch {}
+  };
+  const suppressContextMenu = (e) => e.preventDefault();
+  canvas.addEventListener("contextmenu", suppressContextMenu);
 
   const store = new SaveStore(identity, restore);
   const audio = openAudio(doc, canvas);
@@ -128,6 +135,7 @@ export async function create(options) {
 
   // Capture synthetic or direct mousedown coordinates so SDL always has accurate pointer position.
   const onCanvasMouseDown = (event) => {
+    focusCanvas();
     if (stopped || !mod || typeof mod._retrom_set_dom_mouse_norm !== "function") return;
     const rect = canvas.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return;
@@ -217,6 +225,7 @@ export async function create(options) {
       gamepadRaf = 0;
     }
     canvas.removeEventListener("mousedown", onCanvasMouseDown, {capture: true});
+    canvas.removeEventListener("contextmenu", suppressContextMenu);
     dialogs.dispose();
     if (mod) {
       try {
@@ -364,6 +373,7 @@ export async function create(options) {
         setTimeout(() => reject(new Error("SYSTEM3_STARTUP_TIMEOUT")), 60_000),
       ),
     ]);
+    focusCanvas();
     pollGamepad();
   } catch (error) {
     await close();
