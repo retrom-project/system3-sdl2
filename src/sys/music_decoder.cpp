@@ -35,13 +35,64 @@ public:
 
 	DecodedChunk decode(int max_frames) override
 	{
-		int frames = static_cast<int>(drmp3_read_pcm_frames_s16(&mp3, max_frames, pcm.data()));
+		int cap = static_cast<int>(pcm.size() / std::max<Uint8>(1, spec_.channels));
+		int want = std::min(max_frames, cap);
+		int frames = static_cast<int>(drmp3_read_pcm_frames_s16(&mp3, want, pcm.data()));
 		return { reinterpret_cast<const Uint8*>(pcm.data()), frames };
 	}
 
 	void seek_start() override { drmp3_seek_to_pcm_frame(&mp3, 0); }
 
 private:
+	drmp3 mp3{};
+	SDL_AudioSpec spec_{};
+	std::array<int16_t, 1024 * 2> pcm;
+	bool initialized = false;
+};
+
+class Mp3MemoryDecoder final : public MusicDecoder {
+public:
+	explicit Mp3MemoryDecoder(std::vector<uint8_t> encoded)
+		: raw_(std::move(encoded))
+	{
+		if (raw_.empty())
+			return;
+		if (!drmp3_init_memory(&mp3, raw_.data(), raw_.size(), nullptr)) {
+			WARNING("drmp3_init_memory failed");
+			return;
+		}
+		if (mp3.channels < 1 || mp3.channels > 2 || mp3.sampleRate == 0) {
+			WARNING("Unsupported MP3 format: %u ch, %u Hz", mp3.channels, mp3.sampleRate);
+			drmp3_uninit(&mp3);
+			return;
+		}
+		initialized = true;
+		spec_.freq = static_cast<int>(mp3.sampleRate);
+		spec_.format = sdl::AudioS16;
+		spec_.channels = static_cast<Uint8>(mp3.channels);
+	}
+
+	~Mp3MemoryDecoder() override
+	{
+		if (initialized)
+			drmp3_uninit(&mp3);
+	}
+
+	bool is_open() const override { return initialized; }
+	const SDL_AudioSpec& spec() const override { return spec_; }
+
+	DecodedChunk decode(int max_frames) override
+	{
+		int cap = static_cast<int>(pcm.size() / std::max<Uint8>(1, spec_.channels));
+		int want = std::min(max_frames, cap);
+		int frames = static_cast<int>(drmp3_read_pcm_frames_s16(&mp3, want, pcm.data()));
+		return { reinterpret_cast<const Uint8*>(pcm.data()), frames };
+	}
+
+	void seek_start() override { drmp3_seek_to_pcm_frame(&mp3, 0); }
+
+private:
+	std::vector<uint8_t> raw_;
 	drmp3 mp3{};
 	SDL_AudioSpec spec_{};
 	std::array<int16_t, 1024 * 2> pcm;
@@ -75,14 +126,68 @@ public:
 
 	DecodedChunk decode(int max_frames) override
 	{
+		int cap = static_cast<int>(pcm.size() / std::max<Uint8>(1, spec_.channels));
+		int want = std::min(max_frames, cap);
 		int frames = stb_vorbis_get_samples_short_interleaved(
-			vorbis, spec_.channels, pcm.data(), max_frames * spec_.channels);
+			vorbis, spec_.channels, pcm.data(), want * spec_.channels);
 		return { reinterpret_cast<const Uint8*>(pcm.data()), frames };
 	}
 
 	void seek_start() override { stb_vorbis_seek_start(vorbis); }
 
 private:
+	stb_vorbis* vorbis = nullptr;
+	SDL_AudioSpec spec_{};
+	std::array<int16_t, 1024 * 2> pcm;
+};
+
+class OggMemoryDecoder final : public MusicDecoder {
+public:
+	explicit OggMemoryDecoder(std::vector<uint8_t> encoded)
+		: raw_(std::move(encoded))
+	{
+		if (raw_.empty())
+			return;
+		int error = 0;
+		vorbis = stb_vorbis_open_memory(raw_.data(), static_cast<int>(raw_.size()), &error, nullptr);
+		if (!vorbis) {
+			WARNING("stb_vorbis_open_memory failed (error %d)", error);
+			return;
+		}
+		stb_vorbis_info info = stb_vorbis_get_info(vorbis);
+		if (info.channels < 1 || info.channels > 2 || info.sample_rate == 0) {
+			WARNING("Unsupported OGG format: %d ch, %u Hz", info.channels, info.sample_rate);
+			stb_vorbis_close(vorbis);
+			vorbis = nullptr;
+			return;
+		}
+		spec_.freq = static_cast<int>(info.sample_rate);
+		spec_.format = sdl::AudioS16;
+		spec_.channels = static_cast<Uint8>(info.channels);
+	}
+
+	~OggMemoryDecoder() override
+	{
+		if (vorbis)
+			stb_vorbis_close(vorbis);
+	}
+
+	bool is_open() const override { return vorbis != nullptr; }
+	const SDL_AudioSpec& spec() const override { return spec_; }
+
+	DecodedChunk decode(int max_frames) override
+	{
+		int cap = static_cast<int>(pcm.size() / std::max<Uint8>(1, spec_.channels));
+		int want = std::min(max_frames, cap);
+		int frames = stb_vorbis_get_samples_short_interleaved(
+			vorbis, spec_.channels, pcm.data(), want * spec_.channels);
+		return { reinterpret_cast<const Uint8*>(pcm.data()), frames };
+	}
+
+	void seek_start() override { stb_vorbis_seek_start(vorbis); }
+
+private:
+	std::vector<uint8_t> raw_;
 	stb_vorbis* vorbis = nullptr;
 	SDL_AudioSpec spec_{};
 	std::array<int16_t, 1024 * 2> pcm;
@@ -99,6 +204,31 @@ public:
 		frame_size = SDL_AUDIO_BITSIZE(spec_.format) / 8 * spec_.channels;
 		if (data_size == 0 || frame_size <= 0)
 			WARNING("Invalid or empty WAV file: %s", path.c_str());
+	}
+
+	explicit WavDecoder(const std::vector<uint8_t>& raw)
+	{
+		if (raw.empty())
+			return;
+		sdl::IOStream* rw = sdl::IOFromConstMem(raw.data(), raw.size());
+		if (!rw) {
+			WARNING("IOFromConstMem failed for WAV: %s", SDL_GetError());
+			return;
+		}
+#if SYSTEM3_SDL_VERSION == 2
+		if (!SDL_LoadWAV_RW(rw, 1, &spec_, &data, &data_size)) {
+			WARNING("SDL_LoadWAV_RW failed: %s", SDL_GetError());
+			return;
+		}
+#else
+		if (!SDL_LoadWAV_IO(rw, true, &spec_, &data, &data_size)) {
+			WARNING("SDL_LoadWAV_IO failed: %s", SDL_GetError());
+			return;
+		}
+#endif
+		frame_size = SDL_AUDIO_BITSIZE(spec_.format) / 8 * spec_.channels;
+		if (data_size == 0 || frame_size <= 0)
+			WARNING("Invalid or empty WAV memory buffer");
 	}
 
 	~WavDecoder() override
@@ -151,6 +281,23 @@ std::unique_ptr<MusicDecoder> create_music_decoder(const std::string& path)
 		decoder = std::make_unique<WavDecoder>(path);
 	else
 		decoder = std::make_unique<Mp3Decoder>(path);
+	if (!decoder->is_open())
+		return nullptr;
+	return decoder;
+}
+
+std::unique_ptr<MusicDecoder> create_music_decoder_from_memory(
+	const std::string& path_hint, std::vector<uint8_t> data)
+{
+	if (data.empty())
+		return nullptr;
+	std::unique_ptr<MusicDecoder> decoder;
+	if (has_extension(path_hint, ".ogg") || has_extension(path_hint, ".oga"))
+		decoder = std::make_unique<OggMemoryDecoder>(std::move(data));
+	else if (has_extension(path_hint, ".wav"))
+		decoder = std::make_unique<WavDecoder>(data);
+	else
+		decoder = std::make_unique<Mp3MemoryDecoder>(std::move(data));
 	if (!decoder->is_open())
 		return nullptr;
 	return decoder;

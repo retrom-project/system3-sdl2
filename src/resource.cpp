@@ -1,6 +1,8 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <string>
 #ifdef _WIN32
 #include <windows.h>
 #undef ERROR
@@ -20,6 +22,11 @@ sdl::IOStream* open_resource(const char* name, const char* type) {
 	}
 	return sdl::IOFromConstMem(LockResource(hGlobal), SizeofResource(hInst, hRes));
 #else
+#ifdef __EMSCRIPTEN__
+	if (type && strcmp(type, "fonts") == 0) {
+		return sdl::IOFromFile("/fonts/font.ttf", "rb");
+	}
+#endif
 	// On Android, read from APK assets.
 	// On other platforms, read from a file under RESOURCE_PATH.
 	char path[PATH_MAX];
@@ -29,14 +36,21 @@ sdl::IOStream* open_resource(const char* name, const char* type) {
 }
 
 sdl::IOStream* open_file(const char* name) {
+	if (!name)
+		return NULL;
+	std::string norm(name);
+	for (char& ch : norm) {
+		if (ch == '\\')
+			ch = '/';
+	}
 #ifdef __ANDROID__
 	// SDL_IOFromFile() treats relative paths as APK assets on Android, so use
 	// an absolute path to open files relative to the current game directory.
 	char path[PATH_MAX];
-	if (!realpath(name, path))
+	if (!realpath(norm.c_str(), path))
 		return NULL;
 	return sdl::IOFromFile(path, "rb");
 #else
-	return sdl::IOFromFile(name, "rb");
+	return sdl::IOFromFile(norm.c_str(), "rb");
 #endif
 }

@@ -6,11 +6,16 @@
 
 #include "ags.h"
 #include <ctype.h>
+#include <stdlib.h>
 #include <string.h>
 #include "game_id.h"
 #include "config.h"
 #include "fileio.h"
 #include "debugger/debugger.h"
+#ifdef __EMSCRIPTEN__
+#include "nact.h"
+#include "retrom_host.h"
+#endif
 
 extern SDL_Window* g_window;
 extern SDL_Renderer* g_renderer;
@@ -51,6 +56,9 @@ AGS::AGS(const Config& config, const GameId& game_id) : game_id(game_id)
 
 	sdl::SetWindowContentSize(g_window, window_width, window_height);
 	sdl::SetRenderLogicalPresentation(g_renderer, window_width, window_height);
+#ifdef __EMSCRIPTEN__
+	retrom_notify_size(window_width, window_height);
+#endif
 	sdlTexture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, screen_width, screen_height);
 	scanline_texture = NULL;
 
@@ -71,6 +79,12 @@ AGS::AGS(const Config& config, const GameId& game_id) : game_id(game_id)
 	TTF_Init();
 	if (!config.font_file.empty()) {
 		rw_font = open_file(config.font_file.c_str());
+#ifdef __EMSCRIPTEN__
+		if (!rw_font) {
+			WARNING("Cannot open font file %s; falling back to bundled font", config.font_file.c_str());
+			rw_font = open_resource(FONT_RESOURCE_NAME, "fonts");
+		}
+#endif
 		if (!rw_font)
 			sys_error("Cannot open font file %s", config.font_file.c_str());
 	} else {
@@ -311,6 +325,9 @@ void AGS::update_screen()
 	if (scanline_texture)
 		sdl::RenderTexture(g_renderer, scanline_texture, NULL, NULL);
 	SDL_RenderPresent(g_renderer);
+#ifdef __EMSCRIPTEN__
+	retrom_on_frame_presented();
+#endif
 }
 
 void AGS::set_scanline_mode(bool enable)
@@ -338,14 +355,95 @@ bool AGS::save_screenshot(const char* path)
 
 	bool ok = sdl::SaveBMP(sf, path);
 	if (!ok) {
+#ifdef __EMSCRIPTEN__
+		retrom_show_dialog(RETROM_DIALOG_ERROR, "system3", SDL_GetError());
+#else
 		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "system3",
 								 SDL_GetError(), g_window);
+#endif
 		SDL_ClearError();
 	}
 
 	sdl::DestroySurface(sf);
 	return ok;
 }
+
+#ifdef __EMSCRIPTEN__
+void AGS::capture_rgba(uint8_t** out_rgba, int* out_w, int* out_h) const
+{
+	if (!out_rgba || !out_w || !out_h)
+		return;
+	*out_rgba = nullptr;
+	*out_w = 0;
+	*out_h = 0;
+
+	if (!hBmpScreen[SCREEN_FRONT] || !screen_palette || screen_width <= 0 || screen_height <= 0)
+		return;
+
+	const int w = screen_width;
+	const int h = screen_height;
+	uint8_t* rgba = static_cast<uint8_t*>(malloc(static_cast<size_t>(w) * static_cast<size_t>(h) * 4));
+	if (!rgba)
+		return;
+
+	const uint8_t* base_pixels = static_cast<const uint8_t*>(hBmpScreen[SCREEN_FRONT]->pixels);
+	const int pitch = hBmpScreen[SCREEN_FRONT]->pitch;
+	const SDL_Color* colors = screen_palette->colors;
+	const int ncolors = screen_palette->ncolors;
+	const int fl = fade_level < 0 ? 0 : (fade_level > 255 ? 255 : fade_level);
+	const int fc = fade_color;
+	const bool do_scanline = (scanline_texture != NULL);
+
+	for (int y = 0; y < h; ++y) {
+		int src_y = y + scroll;
+		uint8_t* dst_row = rgba + static_cast<size_t>(y) * static_cast<size_t>(w) * 4;
+		bool valid_row = (src_y >= 0 && src_y < h && src_y < hBmpScreen[SCREEN_FRONT]->h);
+		const uint8_t* src_row = valid_row ? (base_pixels + src_y * pitch) : nullptr;
+		const bool scan_odd = do_scanline && ((y & 1) != 0);
+
+		for (int x = 0; x < w; ++x) {
+			int r = 0, g = 0, b = 0;
+			if (src_row) {
+				uint8_t idx = src_row[x];
+				if (idx < ncolors) {
+					r = colors[idx].r;
+					g = colors[idx].g;
+					b = colors[idx].b;
+				}
+			}
+			if (fl) {
+				r = (r * (255 - fl) + fc * fl + 127) / 255;
+				g = (g * (255 - fl) + fc * fl + 127) / 255;
+				b = (b * (255 - fl) + fc * fl + 127) / 255;
+			}
+			if (scan_odd) {
+				r = (r * (255 - static_cast<int>(SCANLINE_ALPHA)) + 127) / 255;
+				g = (g * (255 - static_cast<int>(SCANLINE_ALPHA)) + 127) / 255;
+				b = (b * (255 - static_cast<int>(SCANLINE_ALPHA)) + 127) / 255;
+			}
+			dst_row[x * 4 + 0] = static_cast<uint8_t>(r);
+			dst_row[x * 4 + 1] = static_cast<uint8_t>(g);
+			dst_row[x * 4 + 2] = static_cast<uint8_t>(b);
+			dst_row[x * 4 + 3] = 255;
+		}
+	}
+
+	*out_rgba = rgba;
+	*out_w = w;
+	*out_h = h;
+}
+
+extern "C" void retrom_capture_main_surface(uint8_t** out_rgba, int* out_w, int* out_h)
+{
+	if (g_nact && g_nact->ags) {
+		g_nact->ags->capture_rgba(out_rgba, out_w, out_h);
+	} else {
+		if (out_rgba) *out_rgba = nullptr;
+		if (out_w) *out_w = 0;
+		if (out_h) *out_h = 0;
+	}
+}
+#endif
 
 void AGS::load_censor_list(const char* fname)
 {

@@ -183,14 +183,21 @@ void Config::load_ini()
 
 	char line[256];
 	for (int lineno = 1; fgets(line, sizeof(line), fp); lineno++) {
+		char* p = line;
+		if (lineno == 1 &&
+			static_cast<unsigned char>(p[0]) == 0xEF &&
+			static_cast<unsigned char>(p[1]) == 0xBB &&
+			static_cast<unsigned char>(p[2]) == 0xBF) {
+			p += 3;
+		}
 		char val[256];
 
-		if (line[0] == ';')  // comment
+		if (p[0] == ';')  // comment
 			continue;
-		if (is_empty_line(line))
+		if (is_empty_line(p))
 			continue;
 
-		if (sscanf(line, "[%[^]]]", val)) {
+		if (sscanf(p, "[%[^]]]", val)) {
 			if (strcasecmp(val, "config") == 0)
 				current_section = CONFIG;
 			else if (strcasecmp(val, "string") == 0)
@@ -199,7 +206,7 @@ void Config::load_ini()
 				WARNING(INIFILENAME ":%d Unknown section \"%s\"", lineno, val);
 		} else if (current_section == CONFIG) {
 			char *key, *val;
-			std::tie(key, val) = parse_keyval(line);
+			std::tie(key, val) = parse_keyval(p);
 			if (!key) {
 				WARNING(INIFILENAME ":%d parse error", lineno);
 				continue;
@@ -242,7 +249,7 @@ void Config::load_ini()
 				WARNING(INIFILENAME ":%d unknown key '%s'", lineno, key);
 		} else if (current_section == STRING) {
 			char *key, *val;
-			std::tie(key, val) = parse_keyval(line);
+			std::tie(key, val) = parse_keyval(p);
 			if (!key) {
 				WARNING(INIFILENAME ":%d parse error", lineno);
 				continue;

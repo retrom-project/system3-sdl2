@@ -19,6 +19,9 @@
 #include "fileio.h"
 #include "game_id.h"
 #include "debugger/debugger.h"
+#ifdef __EMSCRIPTEN__
+#include "retrom_host.h"
+#endif
 
 #ifndef WIN32
 #define sscanf_s sscanf
@@ -108,6 +111,14 @@ NACT::NACT(const Config& config, const GameId& game_id)
 
 NACT::~NACT()
 {
+	if (sdl_gamecontroller) {
+#if SYSTEM3_SDL_VERSION == 2
+		SDL_GameControllerClose(sdl_gamecontroller);
+#else
+		SDL_CloseGamepad(sdl_gamecontroller);
+#endif
+		sdl_gamecontroller = NULL;
+	}
 	delete ags;
 	delete mako;
 	delete msgskip;
@@ -135,6 +146,12 @@ int NACT::mainloop()
 		}
 	}
 	while (exit_code == NACT_HALT) {
+#ifdef __EMSCRIPTEN__
+		if (retrom_is_shutting_down()) {
+			exit_code = 0;
+			break;
+		}
+#endif
 		// exit_code can change if the user selects restart or exit from the menu.
 		sys_sleep(16);
 	}
@@ -143,16 +160,12 @@ int NACT::mainloop()
 
 void NACT::quit(int code)
 {
-#ifdef __EMSCRIPTEN__
-	code = EM_ASM_INT({ return xsystem35.shell.onExit($0); }, code);
-#endif
 	exit_code = code;
 	terminate = true;
 }
 
 // コマンドパーサ
 
-EMSCRIPTEN_KEEPALIVE  // Prevent inlining, because this function is listed in ASYNCIFY_ADD
 void NACT::execute()
 {
 	if (game_id.sys_ver == 1 && sco.page() == 0 && sco.current_addr() == 2) {
@@ -776,15 +789,53 @@ void NACT::fade_in(int duration_ms)
 }
 
 void NACT::sys_sleep(int ms) {
+#ifdef __EMSCRIPTEN__
+	if (retrom_check_pause_or_shutdown()) {
+		quit(0);
+		return;
+	}
+	static Uint32 last_msgskip_sync = 0;
+	Uint32 now_ticks = SDL_GetTicks();
+	if (msgskip && (now_ticks - last_msgskip_sync) >= 5000) {
+		last_msgskip_sync = now_ticks;
+		msgskip->write_to_file();
+	}
+
+	static Uint32 last_frame_ticks = 0;
+	int remaining = ms > 0 ? ms : 0;
+	do {
+		pump_events();
+		ags->update_screen();
+		if (terminate)
+			return;
+		int slice = remaining > 16 ? 16 : remaining;
+		if (slice > 0) {
+			int sleep_for = slice;
+			if (ms == 16 && last_frame_ticks != 0) {
+				Uint32 elapsed = SDL_GetTicks() - last_frame_ticks;
+				if (elapsed < 16) {
+					sleep_for = static_cast<int>(16 - elapsed);
+					if (sleep_for < 1) sleep_for = 1;
+				} else {
+					sleep_for = 1;
+				}
+			}
+			retrom_sleep_ms(sleep_for);
+			last_frame_ticks = SDL_GetTicks();
+			remaining -= slice;
+		}
+		if (retrom_check_pause_or_shutdown()) {
+			quit(0);
+			return;
+		}
+	} while (remaining > 0 && !terminate);
+#else
 	pump_events();
 	ags->update_screen();
 #ifdef ENABLE_DEBUGGER
 	if (g_debugger)
 		g_debugger->on_sleep();
 #endif
-#ifdef __EMSCRIPTEN__
-	emscripten_sleep(ms);
-#else
 	SDL_Delay(ms);
 #endif
 }

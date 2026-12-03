@@ -259,6 +259,7 @@ inline Sint16 GetGamepadAxis(Gamepad* gamepad, GamepadAxis axis)
 #endif
 }
 
+#ifndef __EMSCRIPTEN__
 inline bool ShowMessageBox(const SDL_MessageBoxData* data, int* button_id)
 {
 #if SYSTEM3_SDL_VERSION == 2
@@ -267,6 +268,7 @@ inline bool ShowMessageBox(const SDL_MessageBoxData* data, int* button_id)
 	return SDL_ShowMessageBox(data, button_id);
 #endif
 }
+#endif
 
 inline void HideCursor()
 {

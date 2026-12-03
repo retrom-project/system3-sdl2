@@ -5,7 +5,8 @@ if (POLICY CMP0091)
   cmake_policy(SET CMP0091 NEW)
 endif ()
 
-project(System3 LANGUAGES CXX)
+project(System3 LANGUAGES C CXX)
+set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 include(CTest)
 
@@ -60,6 +61,15 @@ if (NOT MSVC)
 endif()
 
 
+if (EMSCRIPTEN)
+  target_compile_options(ymfm PRIVATE
+    -pthread
+    -sWASM_WORKERS=1
+    "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=."
+    "-ffile-prefix-map=${CMAKE_BINARY_DIR}=/build"
+  )
+endif()
+
 if (ANDROID)
   if (NOT SYSTEM3_SDL_VERSION STREQUAL "3")
     message(FATAL_ERROR "Android supports SDL3 only")
@@ -75,47 +85,60 @@ if (ANDROID)
   target_link_libraries(system3 PRIVATE ymfm ${ndk_log})
 
 elseif (EMSCRIPTEN)
-  option(JSPI "Use JavaScript Promise Integration instead of Asyncify" OFF)
-
   add_executable(system3)
 
   target_sources(system3 PRIVATE
     src/emscripten/nact_emscripten.cpp
-    src/emscripten/mako.cpp
+    src/emscripten/mako_retrom.cpp
+    src/retrom_host.c
+    src/retrom_wasmfs.cpp
     )
+
+  set(RESOURCE_PATH "/resources/")
+
+  set(EMSDK_WASMFS_INCLUDE "${EMSCRIPTEN_ROOT_PATH}/system/lib/wasmfs")
+  if (NOT EXISTS "${EMSDK_WASMFS_INCLUDE}/wasmfs.h" AND DEFINED ENV{EMSDK})
+    set(EMSDK_WASMFS_INCLUDE "$ENV{EMSDK}/upstream/emscripten/system/lib/wasmfs")
+  endif()
+  target_include_directories(system3 PRIVATE "${EMSDK_WASMFS_INCLUDE}")
+
   set(LIBS
+    -pthread
+    -sWASM_WORKERS=1
     -sUSE_SDL=${SYSTEM3_SDL_VERSION}
     -sUSE_SDL_TTF=${SYSTEM3_SDL_VERSION})
   if (SYSTEM3_SDL_VERSION STREQUAL "3")
     list(APPEND LIBS -Wno-experimental)
   endif()
-  target_compile_options(system3_sdl INTERFACE ${LIBS})
+  target_compile_options(system3_sdl INTERFACE
+    ${LIBS}
+    "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=."
+    "-ffile-prefix-map=${CMAKE_BINARY_DIR}=/build"
+  )
   target_link_options(system3_sdl INTERFACE ${LIBS})
-  target_link_libraries(system3 PRIVATE idbfs.js ymfm)
-
-  # Without optimizations, Asyncify generates very large code.
-  list(APPEND CMAKE_EXE_LINKER_FLAGS_DEBUG "-O1")
-
-  if (JSPI)
-    target_link_options(system3 PRIVATE -sJSPI)
-  else()
-    target_link_options(system3 PRIVATE
-      -sASYNCIFY=1
-      -sASYNCIFY_IGNORE_INDIRECT=1
-      -sASYNCIFY_REMOVE=SDL_Delay
-      "-sASYNCIFY_ADD=NACT::execute()"
-      )
-  endif()
+  target_link_libraries(system3 PRIVATE ymfm)
 
   target_link_options(system3 PRIVATE
-    -sENVIRONMENT=web
+    -sENVIRONMENT=web,worker
     -sMODULARIZE=1
     -sEXPORT_ES6=1
+    -sMIN_SAFARI_VERSION=170000
+    -sMIN_CHROME_VERSION=117
+    -sMIN_FIREFOX_VERSION=118
     -sALLOW_MEMORY_GROWTH=1
-    -sNO_EXIT_RUNTIME=1
-    -sEXPORTED_FUNCTIONS=_main,_malloc
-    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,HEAPU8,HEAP16,getValue,addRunDependency,removeRunDependency,stringToUTF8OnStack
-    --emit-tsd=system3.d.ts
+    -sINITIAL_MEMORY=134217728
+    -sMAXIMUM_MEMORY=1073741824
+    -sWASM_WORKERS=1
+    -sAUDIO_WORKLET=1
+    -sPROXY_TO_PTHREAD=1
+    -sOFFSCREEN_FRAMEBUFFER=1
+    -sWASMFS=1
+    -sEXIT_RUNTIME=0
+    -sINCOMING_MODULE_JS_API=ENVIRONMENT,arguments,canvas,dynamicLibraries,elementPointerLock,instantiateWasm,locateFile,mainScriptUrlOrBlob,monitorRunDependencies,noExitRuntime,noInitialRun,onAbort,onExit,onRuntimeInitialized,postRun,preInit,preRun,print,printErr,setStatus,statusMessage,stderr,stdin,stdout,thisProgram,wasm,wasmBinary,websocket
+    -sEXPORTED_RUNTIME_METHODS=FS,ENV,HEAPU8,HEAP32,UTF8ToString,stringToNewUTF8,stringToUTF8,PThread
+    -sEXPORTED_FUNCTIONS=_main,_malloc,_free,_retrom_set_paused,_retrom_request_shutdown,_retrom_remove_event_listeners,_retrom_get_frame_count,_retrom_set_gamepad_mask,_retrom_set_dom_mouse_norm,_retrom_dialog_resolve,_retrom_text_dialog_resolve,_retrom_host_request_screenshot,_retrom_host_get_screenshot_status,_retrom_host_get_screenshot_ptr,_retrom_host_get_screenshot_width,_retrom_host_get_screenshot_height,_retrom_host_free_screenshot,_retrom_content_init_shared,_retrom_content_data_ptr,_retrom_content_add_file,_retrom_save_seed_file,_retrom_set_font_bytes
+    --js-library=${CMAKE_CURRENT_LIST_DIR}/platform/retrom/retrom_library.js
+    --embed-file=${CMAKE_CURRENT_LIST_DIR}/resources/mda@/resources/mda
     )
 
 else()  # NOT (ANDROID OR EMSCRIPTEN)
@@ -321,14 +344,12 @@ if(NINTENDO_SWITCH)
   )
 endif()
 
-if (NOT EMSCRIPTEN)
-  target_sources(system3 PRIVATE src/sys/music_decoder.cpp)
-  target_include_directories(system3 PRIVATE deps/dr_libs deps/stb)
-  # dr_mp3 and stb_vorbis are amalgamated into this translation unit; silence
-  # their warnings so they are not promoted to errors by WARNING_AS_ERROR.
-  set_source_files_properties(src/sys/music_decoder.cpp PROPERTIES
-    COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
-endif()
+target_sources(system3 PRIVATE src/sys/music_decoder.cpp)
+target_include_directories(system3 PRIVATE deps/dr_libs deps/stb)
+# dr_mp3 and stb_vorbis are amalgamated into this translation unit; silence
+# their warnings so they are not promoted to errors by WARNING_AS_ERROR.
+set_source_files_properties(src/sys/music_decoder.cpp PROPERTIES
+  COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
 
 target_compile_definitions(system3 PRIVATE RESOURCE_PATH="${RESOURCE_PATH}")
 target_include_directories(system3 PRIVATE src src/sys)
