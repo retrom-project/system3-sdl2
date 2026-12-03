@@ -11,3 +11,6 @@ android/app/build
 android/app/src/main/assets
 android/keystore.jks
 android/local.properties
+
+__pycache__/
+*.pyc

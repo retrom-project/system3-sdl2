@@ -138,7 +138,7 @@ def resolve_emsdk_env() -> dict[str, str]:
 
 
 def build_input(name: str) -> bool:
-    if name.lower().endswith(".ttf"):
+    if name.lower().endswith((".ttf", ".otf", ".sf2", ".sf3")):
         return False
     if name.startswith((
         "platform/retrom/node_modules/",
@@ -164,6 +164,7 @@ def build_input(name: str) -> bool:
             "CMakeLists.txt",
             "COPYING.txt",
             "README.md",
+            "RETROM.md",
             "THIRD-PARTY-NOTICES.md",
             "retrom-fork.json",
             "AGENTS.md",
@@ -241,6 +242,7 @@ def main():
     build_dir = ROOT / "build/retrom"
     jobs = os.environ.get("SYSTEM3_BUILD_JOBS", "4")
 
+    prefix_flags = f"-ffile-prefix-map={ROOT}=. -ffile-prefix-map={build_dir}=/build"
     cmake_args = [
         "emcmake",
         "cmake",
@@ -249,6 +251,8 @@ def main():
         cmake_args += ["-G", "Ninja"]
     cmake_args += [
         "-DCMAKE_BUILD_TYPE=Release",
+        f"-DCMAKE_C_FLAGS={prefix_flags}",
+        f"-DCMAKE_CXX_FLAGS={prefix_flags}",
         "-DSYSTEM3_SDL_VERSION=2",
         "-DBUILD_TESTING=OFF",
         "-S",
