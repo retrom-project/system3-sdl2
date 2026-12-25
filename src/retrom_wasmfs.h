@@ -32,11 +32,14 @@ void *retrom_content_data_ptr(void);
 void retrom_content_add_file(const char *rel_path, uint32_t size_lo, uint32_t size_hi);
 void retrom_save_seed_file(const char *rel_path, const uint8_t *data, uint32_t len);
 void retrom_set_font_bytes(const uint8_t *data, uint32_t len);
+void retrom_set_cjk_font_bytes(const uint8_t *data, uint32_t len);
+void retrom_set_text_hook_bytes(const uint8_t *data, uint32_t len);
 
 /* Called from worker pthread */
 void retrom_wasmfs_init(void);
 void retrom_save_flush_all(void);
 void retrom_content_abort(void);
+const char *retrom_get_cjk_font_path(void);
 
 #endif /* __EMSCRIPTEN__ */
 

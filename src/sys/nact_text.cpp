@@ -8,6 +8,7 @@
 #include "nact.h"
 #include "ags.h"
 #include "encoding.h"
+#include "retrom_text_hook.h"
 #include "texthook.h"
 
 namespace {
@@ -387,9 +388,31 @@ std::u16string NACT::decode_text(std::string_view string)
 	return codes;
 }
 
+std::u16string NACT::translate_or_decode_text(std::string_view raw, bool* out_translated)
+{
+	if (out_translated) *out_translated = false;
+	std::u16string decoded = decode_text(raw);
+	auto& hook = retrom::TextHookTable::global();
+	if (!hook.is_active()) {
+		return decoded;
+	}
+	std::string translated;
+	// Try raw UTF-8 first (preserves exact ASCII/UTF-8 script text such as ' 兰斯4.1 ['),
+	// then fallback to zenkaku/hankaku-converted text (turns SJIS halfwidth kana into hiragana).
+	std::string raw_utf8 = encoding->toUtf8(raw);
+	if (hook.translate_utf8(raw_utf8, translated) ||
+	    hook.translate_utf8(retrom::utf16_to_utf8(decoded), translated)) {
+		if (out_translated) *out_translated = true;
+		// Decode translated UTF-8 directly to UTF-16 WITHOUT convert_to_zenkaku/hankaku
+		// so mixed ASCII/CJK strings like '【Retrom实测】鲷鱼烧·邋遢·骤' stay exact.
+		return retrom::utf8_to_utf16(translated);
+	}
+	return decoded;
+}
+
 void NACT::add_menu_line(std::string_view string)
 {
-	menu_lines.push_back(decode_text(string));
+	menu_lines.push_back(translate_or_decode_text(string));
 }
 
 void NACT::draw_text(std::string_view string, bool wait)
@@ -397,12 +420,16 @@ void NACT::draw_text(std::string_view string, bool wait)
 	if (string.empty())
 		return;
 
-	std::u16string codes = decode_text(string);
-
 	if (defining_menu_item()) {
-		*pending_menu_line += codes;
+		*pending_menu_line += decode_text(string);
+		if (pending_menu_raw_utf8) {
+			*pending_menu_raw_utf8 += encoding->toUtf8(string);
+		}
 		return;
 	}
+
+	bool was_translated = false;
+	std::u16string codes = translate_or_decode_text(string, &was_translated);
 
 	for (char16_t code : codes) {
 		if (!(GAIJI_FIRST <= code && code <= GAIJI_LAST))
@@ -413,22 +440,56 @@ void NACT::draw_text(std::string_view string, bool wait)
 	if (text_line_height < text_style.font_size)
 		text_line_height = text_style.font_size;
 
-	if (!wait) {
-		text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, codes, text_style.font_size, text_style.font_color);
+	const bool has_explicit_nl = codes.find(u'\n') != std::u16string::npos;
+	const Window& tw = text_w[text_window - 1];
+	const bool wrap_in_window = was_translated &&
+		(tw.ex - tw.sx) >= text_style.font_size * 4 &&
+		text_pos.x >= tw.sx && text_pos.x <= tw.ex &&
+		text_pos.y >= tw.sy && text_pos.y <= tw.ey;
+
+	if (!has_explicit_nl && !wrap_in_window) {
+		if (!wait) {
+			text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, codes, text_style.font_size, text_style.font_color);
+			return;
+		}
+
+		// Typewriter effect.
+		std::u16string_view rest(codes);
+		for (;;) {
+			size_t next_nonspace = rest.find_first_not_of(u' ');
+			if (next_nonspace == std::u16string_view::npos)
+				break;
+			text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, rest.substr(0, next_nonspace + 1),
+										text_style.font_size, text_style.font_color);
+			rest.remove_prefix(next_nonspace + 1);
+			text_wait();
+		}
+		if (!rest.empty())
+			text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, rest, text_style.font_size, text_style.font_color);
 		return;
 	}
 
-	// Typewriter effect.
-	std::u16string_view rest(codes);
-	for (;;) {
-		size_t next_nonspace = rest.find_first_not_of(u' ');
-		if (next_nonspace == std::u16string_view::npos)
-			break;
-		text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, rest.substr(0, next_nonspace + 1),
-									text_style.font_size, text_style.font_color);
-		rest.remove_prefix(next_nonspace + 1);
-		text_wait();
+	// Draw translated text with newline preservation and clean right-edge wrapping inside text_w.
+	for (size_t i = 0; i < codes.size(); ++i) {
+		char16_t ch = codes[i];
+		if (ch == u'\r') continue;
+		if (ch == u'\n') {
+			text_newline();
+			continue;
+		}
+		if (wrap_in_window) {
+			int adv = ags->measure_char(ch, text_style.font_size);
+			if (text_pos.x > text_origin_x && text_pos.x + adv > tw.ex) {
+				int next_y = text_pos.y + std::max(text_style.font_size, text_line_height) + text_style.line_space;
+				if (next_y + text_style.font_size <= tw.ey) {
+					text_newline();
+				}
+			}
+		}
+		std::u16string_view one(&codes[i], 1);
+		text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, one, text_style.font_size, text_style.font_color);
+		if (wait && ch != u' ' && ch != u'　') {
+			text_wait();
+		}
 	}
-	if (!rest.empty())
-		text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, rest, text_style.font_size, text_style.font_color);
 }

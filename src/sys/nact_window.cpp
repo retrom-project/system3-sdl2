@@ -237,6 +237,7 @@ void NACT::clear_menu_lines()
 {
 	menu_lines.clear();
 	pending_menu_line.reset();
+	pending_menu_raw_utf8.reset();
 }
 
 void NACT::draw_menu_lines(int index)

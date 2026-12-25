@@ -257,6 +257,7 @@ protected:
 
 	std::vector<std::u16string> menu_lines;
 	std::optional<std::u16string> pending_menu_line;
+	std::optional<std::string> pending_menu_raw_utf8;
 	bool defining_menu_item() const { return pending_menu_line.has_value(); }
 
 	std::string caption_verb[MAX_VERB];
@@ -297,6 +298,7 @@ protected:
 
 private:
 	std::u16string decode_text(std::string_view string);
+	std::u16string translate_or_decode_text(std::string_view raw, bool* out_translated = nullptr);
 
 	void pump_events();
 	void handle_event(SDL_Event e);

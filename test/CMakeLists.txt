@@ -26,3 +26,14 @@ add_scenario_test(system1 system1_generic)
 add_scenario_test(system2 system2_generic)
 add_scenario_test(system3 system3_generic)
 add_scenario_test(gakuen_king gakuen_king AMAP.DAT)
+
+add_executable(retrom_text_hook_test
+  retrom_text_hook_test.cpp
+  ${PROJECT_SOURCE_DIR}/src/encoding.cpp
+  ${PROJECT_SOURCE_DIR}/src/retrom_font.cpp
+  ${PROJECT_SOURCE_DIR}/src/retrom_text_hook.cpp
+  )
+target_include_directories(retrom_text_hook_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(retrom_text_hook_test PRIVATE
+  SYSTEM3_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/resources/fonts/MTLc3m.ttf")
+add_test(NAME retrom_text_hook_test COMMAND retrom_text_hook_test)

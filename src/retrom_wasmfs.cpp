@@ -43,6 +43,7 @@
 #include "wasmfs.h"
 
 #include "retrom_host.h"
+#include "retrom_text_hook.h"
 #include "retrom_wasmfs.h"
 
 namespace {
@@ -76,6 +77,9 @@ struct SeedSaveSpec {
 std::vector<ContentFileSpec> g_content_files;
 std::vector<SeedSaveSpec> g_seed_saves;
 std::vector<uint8_t> g_font_bytes;
+std::vector<uint8_t> g_cjk_font_bytes;
+std::vector<uint8_t> g_text_hook_bytes;
+bool g_has_custom_cjk_font = false;
 std::atomic<bool> g_seeding_saves{false};
 
 std::string ascii_lower(const std::string& input) {
@@ -771,6 +775,28 @@ void retrom_set_font_bytes(const uint8_t* data, uint32_t len) {
   }
 }
 
+EMSCRIPTEN_KEEPALIVE
+void retrom_set_cjk_font_bytes(const uint8_t* data, uint32_t len) {
+  if (data && len > 0) {
+    g_cjk_font_bytes.assign(data, data + len);
+  } else {
+    g_cjk_font_bytes.clear();
+  }
+}
+
+EMSCRIPTEN_KEEPALIVE
+void retrom_set_text_hook_bytes(const uint8_t* data, uint32_t len) {
+  if (data && len > 0) {
+    g_text_hook_bytes.assign(data, data + len);
+  } else {
+    g_text_hook_bytes.clear();
+  }
+}
+
+const char* retrom_get_cjk_font_path(void) {
+  return g_has_custom_cjk_font ? "/fonts/cjk_fallback.ttf" : "/fonts/font.ttf";
+}
+
 void retrom_wasmfs_init(void) {
   if (g_wasmfs_initialized) return;
   g_wasmfs_initialized = true;
@@ -782,15 +808,38 @@ void retrom_wasmfs_init(void) {
   auto save_backend = wasmfs::wasmFS.addBackend(std::move(save_backend_ptr));
   wasmfs_create_directory("/save", 0777, reinterpret_cast<::backend_t>(save_backend));
 
-  if (!g_font_bytes.empty()) {
+  if (!g_font_bytes.empty() || !g_cjk_font_bytes.empty()) {
     auto font_backend = wasmfs_create_memory_backend();
     wasmfs_create_directory("/fonts", 0777, font_backend);
-    FILE* fp = std::fopen("/fonts/font.ttf", "wb");
+    if (!g_font_bytes.empty()) {
+      FILE* fp = std::fopen("/fonts/font.ttf", "wb");
+      if (fp) {
+        std::fwrite(g_font_bytes.data(), 1, g_font_bytes.size(), fp);
+        std::fclose(fp);
+      }
+      std::vector<uint8_t>().swap(g_font_bytes);
+    }
+    if (!g_cjk_font_bytes.empty()) {
+      FILE* fp = std::fopen("/fonts/cjk_fallback.ttf", "wb");
+      if (fp) {
+        std::fwrite(g_cjk_font_bytes.data(), 1, g_cjk_font_bytes.size(), fp);
+        std::fclose(fp);
+        g_has_custom_cjk_font = true;
+      }
+      std::vector<uint8_t>().swap(g_cjk_font_bytes);
+    }
+  }
+
+  if (!g_text_hook_bytes.empty()) {
+    auto retrom_backend = wasmfs_create_memory_backend();
+    wasmfs_create_directory("/retrom", 0777, retrom_backend);
+    FILE* fp = std::fopen("/retrom/text_hook.bin", "wb");
     if (fp) {
-      std::fwrite(g_font_bytes.data(), 1, g_font_bytes.size(), fp);
+      std::fwrite(g_text_hook_bytes.data(), 1, g_text_hook_bytes.size(), fp);
       std::fclose(fp);
     }
-    std::vector<uint8_t>().swap(g_font_bytes);
+    retrom::TextHookTable::global().load(g_text_hook_bytes.data(), g_text_hook_bytes.size());
+    std::vector<uint8_t>().swap(g_text_hook_bytes);
   }
 }
 

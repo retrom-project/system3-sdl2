@@ -16,22 +16,39 @@ bool antialias = true;
 
 } // namespace
 
+TTF_Font* AGS::select_glyph_font(uint16 code, int font_size) const
+{
+	TTF_Font* primary = primary_font.by_size(font_size);
+	TTF_Font* fallback = fallback_font.by_size(font_size);
+	if (fallback && primary && !ttf::GlyphIsProvided(primary, code) && ttf::GlyphIsProvided(fallback, code)) {
+		return fallback;
+	}
+	return primary;
+}
+
+int AGS::measure_char(char16_t code, int font_size) const
+{
+	if (GAIJI_FIRST <= code && code <= GAIJI_LAST) {
+		return font_size;
+	}
+	TTF_Font* font = select_glyph_font(code, font_size);
+	if (!font) return font_size;
+	int advance = font_size;
+	ttf::GetGlyphMetrics(font, code, NULL, NULL, NULL, NULL, &advance);
+	return advance;
+}
+
 int AGS::draw_text(ScreenId dest, int x, int y, std::u16string_view codes, int font_size, uint8 color)
 {
 	uint8 antialias_cache[256*7];
 	if (antialias)
 		memset(antialias_cache, 0, 256);
 
-	TTF_Font* font = NULL;
-	switch (font_size) {
-	case 16: font = hFont16; break;
-	case 24: font = hFont24; break;
-	case 32: font = hFont32; break;
-	case 48: font = hFont48; break;
-	case 64: font = hFont64; break;
-	}
-	int ascent = ttf::GetFontAscent(font);
-	int descent = ttf::GetFontDescent(font);
+	TTF_Font* base_font = primary_font.by_size(font_size);
+	if (!base_font)
+		return x;
+	int ascent = ttf::GetFontAscent(base_font);
+	int descent = ttf::GetFontDescent(base_font);
 	// Adjust dest_y if the font height is larger than the specified size.
 	int dest_y = y - (ascent - descent - font_size) / 2;
 
@@ -43,12 +60,14 @@ int AGS::draw_text(ScreenId dest, int x, int y, std::u16string_view codes, int f
 			draw_gaiji(dest, dest_x, y, gaiji[code - GAIJI_FIRST], font_size, color);
 			dest_x += font_size;
 		} else {
+			TTF_Font* font = select_glyph_font(code, font_size);
+			if (!font) continue;
 			if (antialias)
 				draw_char_antialias(dest, dest_x, dest_y, code, font, color, antialias_cache);
 			else
 				draw_char(dest, dest_x, dest_y, code, font, color);
 
-			int miny, maxy, advance;
+			int miny = 0, maxy = 0, advance = 0;
 			ttf::GetGlyphMetrics(font, code, NULL, NULL, &miny, &maxy, &advance);
 			// Some fonts report incorrect Ascent/Descent value so we need to fix them.
 			if (miny < descent) descent = miny;
@@ -66,13 +85,15 @@ int AGS::draw_text(ScreenId dest, int x, int y, std::u16string_view codes, int f
 void AGS::draw_char(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color)
 {
 	// パターン取得
-	SDL_Color white = {0xff, 0xff, 0xff};
-	SDL_Surface* fs = TTF_RenderGlyph_Solid(font, code, white);
+	SDL_Color white = {0xff, 0xff, 0xff, 0xff};
+	SDL_Surface* fs = ttf::RenderGlyphSolid(font, code, white);
+	if (!fs)
+		return;
 
 	// パターン出力
 	for (int y = std::max(0, -dest_y); y < fs->h && dest_y + y < 480; y++) {
 		uint8_t* pattern = (uint8_t*)fs->pixels + fs->pitch * y;
-		for(int x = 0; x < fs->w && dest_x + x < 640; x++) {
+		for(int x = std::max(0, -dest_x); x < fs->w && dest_x + x < 640; x++) {
 			if(pattern[x] != 0) {
 				vram[dest][dest_y + y][dest_x + x] = color;
 			}
@@ -100,15 +121,18 @@ int AGS::nearest_color(int r, int g, int b) {
 void AGS::draw_char_antialias(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color, uint8 cache[])
 {
 	// パターン取得
-	SDL_Color black = {0, 0, 0};
-	SDL_Color white = {0xff, 0xff, 0xff};
-	SDL_Surface* fs = TTF_RenderGlyph_Shaded(font, code, white, black);
+	SDL_Color black = {0, 0, 0, 0xff};
+	SDL_Color white = {0xff, 0xff, 0xff, 0xff};
+	SDL_Surface* fs = ttf::RenderGlyphShaded(font, code, white, black);
+	if (!fs)
+		return;
 
 	// パターン出力
 	for (int y = std::max(0, -dest_y); y < fs->h && dest_y + y < 480; y++) {
 		uint8_t* pattern = (uint8_t*)fs->pixels + fs->pitch * y;
-		uint8_t* dp = &vram[dest][dest_y + y][dest_x];
-		for(int x = 0; x < fs->w && dest_x + x < 640; x++, dp++) {
+		int start_x = std::max(0, -dest_x);
+		uint8_t* dp = &vram[dest][dest_y + y][dest_x + start_x];
+		for(int x = start_x; x < fs->w && dest_x + x < 640; x++, dp++) {
 			uint8 bg = *dp;
 			int alpha = pattern[x] >> 5;
 			if (alpha == 0) {
