@@ -97,9 +97,9 @@ public:
 	ScreenId dest_screen = SCREEN_FRONT;
 
 	// text
-	int draw_text(ScreenId dest, int x, int y, std::u16string_view codes, int font_size, uint8 color);
+	int draw_text(ScreenId dest, int x, int y, std::u16string_view codes, int font_size, uint8 color, const SDL_Rect* clip = nullptr);
 	int measure_char(char16_t code, int font_size) const;
-	void draw_gaiji(ScreenId dest, int dest_x, int dest_y, const uint8_t bitmap[32], int size, uint8 color);
+	void draw_gaiji(ScreenId dest, int dest_x, int dest_y, const uint8_t bitmap[32], int size, uint8 color, const SDL_Rect* clip = nullptr);
 
 	// mouse
 	void load_cursor(int page, uint8_t flags);
@@ -176,8 +176,8 @@ private:
 	uint8 gaiji[188][32];
 
 	TTF_Font* select_glyph_font(uint16 code, int font_size) const;
-	void draw_char(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color);
-	void draw_char_antialias(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color, uint8 cache[]);
+	void draw_char(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color, const SDL_Rect* clip = nullptr);
+	void draw_char_antialias(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color, uint8 cache[], const SDL_Rect* clip = nullptr);
 
 	// mouse
 	SDL_Cursor* hCursor[10];

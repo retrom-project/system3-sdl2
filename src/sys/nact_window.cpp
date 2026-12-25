@@ -7,6 +7,7 @@
 #include "nact.h"
 #include "ags.h"
 #include "fileio.h"
+#include "retrom_text_hook.h"
 
 namespace {
 constexpr int MENU_TEXT_MARGIN = 2;
@@ -243,10 +244,13 @@ void NACT::clear_menu_lines()
 void NACT::draw_menu_lines(int index)
 {
 	Window &w = menu_w[index - 1];
+	const int bottom = menu_window_bottom(index);
+	const SDL_Rect menu_clip = {w.sx, w.sy, std::max(0, w.ex - w.sx + 1), std::max(0, bottom - w.sy + 1)};
+	const SDL_Rect* clip = retrom::TextHookTable::global().is_active() ? &menu_clip : nullptr;
 
 	int y = w.sy + MENU_TEXT_MARGIN;
 	for (const std::u16string& line : menu_lines) {
-		ags->draw_text(SCREEN_FRONT, w.sx + MENU_TEXT_MARGIN, y, line, menu_style.font_size, menu_style.font_color);
+		ags->draw_text(SCREEN_FRONT, w.sx + MENU_TEXT_MARGIN, y, line, menu_style.font_size, menu_style.font_color, clip);
 		y += menu_style.font_size + menu_style.line_space;
 	}
 }

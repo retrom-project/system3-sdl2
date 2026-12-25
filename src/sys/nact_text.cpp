@@ -430,6 +430,9 @@ void NACT::draw_text(std::string_view string, bool wait)
 
 	bool was_translated = false;
 	std::u16string codes = translate_or_decode_text(string, &was_translated);
+	if (was_translated) {
+		text_line_translated = true;
+	}
 
 	for (char16_t code : codes) {
 		if (!(GAIJI_FIRST <= code && code <= GAIJI_LAST))
@@ -442,14 +445,20 @@ void NACT::draw_text(std::string_view string, bool wait)
 
 	const bool has_explicit_nl = codes.find(u'\n') != std::u16string::npos;
 	const Window& tw = text_w[text_window - 1];
-	const bool wrap_in_window = was_translated &&
+	const bool in_text_window =
 		(tw.ex - tw.sx) >= text_style.font_size * 4 &&
-		text_pos.x >= tw.sx && text_pos.x <= tw.ex &&
+		text_origin_x >= tw.sx && text_origin_x <= tw.ex &&
 		text_pos.y >= tw.sy && text_pos.y <= tw.ey;
+	// Once any segment on this line is translated, subsequent chunks on the same
+	// line (e.g. inline "PC98" + "］") must also wrap and clip strictly inside tw
+	// so glyphs can never bleed past tw.ex into the un-erased frame margin.
+	const bool wrap_in_window = (was_translated || text_line_translated) && in_text_window;
+	const SDL_Rect tw_clip = {tw.sx, tw.sy, tw.ex - tw.sx + 1, tw.ey - tw.sy + 1};
+	const SDL_Rect* active_clip = (in_text_window && retrom::TextHookTable::global().is_active()) ? &tw_clip : nullptr;
 
 	if (!has_explicit_nl && !wrap_in_window) {
 		if (!wait) {
-			text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, codes, text_style.font_size, text_style.font_color);
+			text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, codes, text_style.font_size, text_style.font_color, active_clip);
 			return;
 		}
 
@@ -460,21 +469,24 @@ void NACT::draw_text(std::string_view string, bool wait)
 			if (next_nonspace == std::u16string_view::npos)
 				break;
 			text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, rest.substr(0, next_nonspace + 1),
-										text_style.font_size, text_style.font_color);
+										text_style.font_size, text_style.font_color, active_clip);
 			rest.remove_prefix(next_nonspace + 1);
 			text_wait();
 		}
 		if (!rest.empty())
-			text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, rest, text_style.font_size, text_style.font_color);
+			text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, rest, text_style.font_size, text_style.font_color, active_clip);
 		return;
 	}
 
-	// Draw translated text with newline preservation and clean right-edge wrapping inside text_w.
+	// Draw translated (or post-translation) text with newline preservation,
+	// strict right-edge wrapping, and hard clipping inside text_w.
+	const bool keep_line_translated = text_line_translated;
 	for (size_t i = 0; i < codes.size(); ++i) {
 		char16_t ch = codes[i];
 		if (ch == u'\r') continue;
 		if (ch == u'\n') {
 			text_newline();
+			text_line_translated = keep_line_translated;
 			continue;
 		}
 		if (wrap_in_window) {
@@ -483,11 +495,12 @@ void NACT::draw_text(std::string_view string, bool wait)
 				int next_y = text_pos.y + std::max(text_style.font_size, text_line_height) + text_style.line_space;
 				if (next_y + text_style.font_size <= tw.ey) {
 					text_newline();
+					text_line_translated = keep_line_translated;
 				}
 			}
 		}
 		std::u16string_view one(&codes[i], 1);
-		text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, one, text_style.font_size, text_style.font_color);
+		text_pos.x = ags->draw_text(screen, text_pos.x, text_pos.y, one, text_style.font_size, text_style.font_color, active_clip);
 		if (wait && ch != u' ' && ch != u'　') {
 			text_wait();
 		}

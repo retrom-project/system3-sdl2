@@ -38,7 +38,7 @@ int AGS::measure_char(char16_t code, int font_size) const
 	return advance;
 }
 
-int AGS::draw_text(ScreenId dest, int x, int y, std::u16string_view codes, int font_size, uint8 color)
+int AGS::draw_text(ScreenId dest, int x, int y, std::u16string_view codes, int font_size, uint8 color, const SDL_Rect* clip)
 {
 	uint8 antialias_cache[256*7];
 	if (antialias)
@@ -57,15 +57,15 @@ int AGS::draw_text(ScreenId dest, int x, int y, std::u16string_view codes, int f
 		// 文字出力
 		if (GAIJI_FIRST <= code && code <= GAIJI_LAST) {
 			// Use unadjusted y here.
-			draw_gaiji(dest, dest_x, y, gaiji[code - GAIJI_FIRST], font_size, color);
+			draw_gaiji(dest, dest_x, y, gaiji[code - GAIJI_FIRST], font_size, color, clip);
 			dest_x += font_size;
 		} else {
 			TTF_Font* font = select_glyph_font(code, font_size);
 			if (!font) continue;
 			if (antialias)
-				draw_char_antialias(dest, dest_x, dest_y, code, font, color, antialias_cache);
+				draw_char_antialias(dest, dest_x, dest_y, code, font, color, antialias_cache, clip);
 			else
-				draw_char(dest, dest_x, dest_y, code, font, color);
+				draw_char(dest, dest_x, dest_y, code, font, color, clip);
 
 			int miny = 0, maxy = 0, advance = 0;
 			ttf::GetGlyphMetrics(font, code, NULL, NULL, &miny, &maxy, &advance);
@@ -77,12 +77,18 @@ int AGS::draw_text(ScreenId dest, int x, int y, std::u16string_view codes, int f
 	}
 
 	// 画面更新
-	if (dest == SCREEN_FRONT)
-		invalidate_screen(x, dest_y, dest_x - x, ascent - descent);
+	if (dest == SCREEN_FRONT) {
+		SDL_Rect dirty = {x, dest_y, dest_x - x, ascent - descent};
+		if (clip) {
+			if (!sdl::GetRectIntersection(&dirty, clip, &dirty))
+				return dest_x;
+		}
+		invalidate_screen(dirty.x, dirty.y, dirty.w, dirty.h);
+	}
 	return dest_x;
 }
 
-void AGS::draw_char(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color)
+void AGS::draw_char(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color, const SDL_Rect* clip)
 {
 	// パターン取得
 	SDL_Color white = {0xff, 0xff, 0xff, 0xff};
@@ -90,11 +96,16 @@ void AGS::draw_char(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font
 	if (!fs)
 		return;
 
+	const int min_x = clip ? std::max(0, clip->x) : 0;
+	const int max_x = clip ? std::min(640, clip->x + clip->w) : 640;
+	const int min_y = clip ? std::max(0, clip->y) : 0;
+	const int max_y = clip ? std::min(480, clip->y + clip->h) : 480;
+
 	// パターン出力
-	for (int y = std::max(0, -dest_y); y < fs->h && dest_y + y < 480; y++) {
+	for (int y = std::max(0, min_y - dest_y); y < fs->h && dest_y + y < max_y; y++) {
 		uint8_t* pattern = (uint8_t*)fs->pixels + fs->pitch * y;
-		for(int x = std::max(0, -dest_x); x < fs->w && dest_x + x < 640; x++) {
-			if(pattern[x] != 0) {
+		for (int x = std::max(0, min_x - dest_x); x < fs->w && dest_x + x < max_x; x++) {
+			if (pattern[x] != 0) {
 				vram[dest][dest_y + y][dest_x + x] = color;
 			}
 		}
@@ -118,7 +129,7 @@ int AGS::nearest_color(int r, int g, int b) {
 	return col;
 }
 
-void AGS::draw_char_antialias(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color, uint8 cache[])
+void AGS::draw_char_antialias(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color, uint8 cache[], const SDL_Rect* clip)
 {
 	// パターン取得
 	SDL_Color black = {0, 0, 0, 0xff};
@@ -127,12 +138,17 @@ void AGS::draw_char_antialias(ScreenId dest, int dest_x, int dest_y, uint16 code
 	if (!fs)
 		return;
 
+	const int min_x = clip ? std::max(0, clip->x) : 0;
+	const int max_x = clip ? std::min(640, clip->x + clip->w) : 640;
+	const int min_y = clip ? std::max(0, clip->y) : 0;
+	const int max_y = clip ? std::min(480, clip->y + clip->h) : 480;
+
 	// パターン出力
-	for (int y = std::max(0, -dest_y); y < fs->h && dest_y + y < 480; y++) {
+	for (int y = std::max(0, min_y - dest_y); y < fs->h && dest_y + y < max_y; y++) {
 		uint8_t* pattern = (uint8_t*)fs->pixels + fs->pitch * y;
-		int start_x = std::max(0, -dest_x);
+		int start_x = std::max(0, min_x - dest_x);
 		uint8_t* dp = &vram[dest][dest_y + y][dest_x + start_x];
-		for(int x = start_x; x < fs->w && dest_x + x < 640; x++, dp++) {
+		for (int x = start_x; x < fs->w && dest_x + x < max_x; x++, dp++) {
 			uint8 bg = *dp;
 			int alpha = pattern[x] >> 5;
 			if (alpha == 0) {
@@ -155,7 +171,7 @@ void AGS::draw_char_antialias(ScreenId dest, int dest_x, int dest_y, uint16 code
 	sdl::DestroySurface(fs);
 }
 
-void AGS::draw_gaiji(ScreenId dest, int dest_x, int dest_y, const uint8_t bitmap[32], int size, uint8 color)
+void AGS::draw_gaiji(ScreenId dest, int dest_x, int dest_y, const uint8_t bitmap[32], int size, uint8 color, const SDL_Rect* clip)
 {
 	bool pattern[16][16];
 
@@ -182,10 +198,15 @@ void AGS::draw_gaiji(ScreenId dest, int dest_x, int dest_y, const uint8_t bitmap
 		pattern[y][15] = ((r & 0x01) != 0);
 	}
 
+	const int min_x = clip ? std::max(0, clip->x) : 0;
+	const int max_x = clip ? std::min(640, clip->x + clip->w) : 640;
+	const int min_y = clip ? std::max(0, clip->y) : 0;
+	const int max_y = clip ? std::min(480, clip->y + clip->h) : 480;
+
 	// パターン出力
-	for(int y = 0; y < size && dest_y + y < 480; y++) {
-		for(int x = 0; x < size && dest_x + x < 640; x++) {
-			if(pattern[(y * 16) / size][(x * 16) / size]) {
+	for (int y = std::max(0, min_y - dest_y); y < size && dest_y + y < max_y; y++) {
+		for (int x = std::max(0, min_x - dest_x); x < size && dest_x + x < max_x; x++) {
+			if (pattern[(y * 16) / size][(x * 16) / size]) {
 				vram[dest][dest_y + y][dest_x + x] = color;
 			}
 		}

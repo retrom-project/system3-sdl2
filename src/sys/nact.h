@@ -218,16 +218,19 @@ protected:
 	SDL_Point text_pos;
 	int text_origin_x;
 	int text_line_height;
+	bool text_line_translated = false;
 
 	void reset_text_pos(int x, int y) {
 		text_pos.x = text_origin_x = x;
 		text_pos.y = y;
 		text_line_height = 0;
+		text_line_translated = false;
 	}
 	void text_newline() {
 		text_pos.x = text_origin_x;
 		text_pos.y += std::max(text_style.font_size, text_line_height) + text_style.line_space;
 		text_line_height = 0;
+		text_line_translated = false;
 	}
 
 	bool draw_hankaku = false;
