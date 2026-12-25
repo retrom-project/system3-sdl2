@@ -5,6 +5,7 @@
 #include "common.h"
 #include "config.h"
 #include "fileio.h"
+#include "retrom_text_hook.h"
 #include "texthook.h"
 #include "nact.h"
 #include "debugger/debugger.h"
@@ -105,6 +106,12 @@ int main(int argc, char *argv[])
 	g_window = create_window(config, game_id);
 	g_renderer = sdl::CreateRenderer(g_window);
 	sdl_custom_event_type = SDL_RegisterEvents(1);
+
+	if (!config.texthook_pack.empty()) {
+		if (!retrom::TextHookTable::global().load_file(config.texthook_pack.c_str())) {
+			WARNING("Failed to load RTXTTHK1 translation pack %s", config.texthook_pack.c_str());
+		}
+	}
 
 	// system3 初期化
 	g_nact.reset(NACT::create(config, game_id));

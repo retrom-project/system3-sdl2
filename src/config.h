@@ -35,6 +35,8 @@ struct Config {
 	Strings get_strings(Encoding* encoding, bool english) const;
 
 	std::string font_file;
+	std::string cjk_font_file;
+	std::string texthook_pack;
 	std::string game_id;
 	std::string encoding;
 	std::string save_dir;

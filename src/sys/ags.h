@@ -97,8 +97,9 @@ public:
 	ScreenId dest_screen = SCREEN_FRONT;
 
 	// text
-	int draw_text(ScreenId dest, int x, int y, std::u16string_view codes, int font_size, uint8 color);
-	void draw_gaiji(ScreenId dest, int dest_x, int dest_y, const uint8_t bitmap[32], int size, uint8 color);
+	int draw_text(ScreenId dest, int x, int y, std::u16string_view codes, int font_size, uint8 color, const SDL_Rect* clip = nullptr);
+	int measure_char(char16_t code, int font_size) const;
+	void draw_gaiji(ScreenId dest, int dest_x, int dest_y, const uint8_t bitmap[32], int size, uint8 color, const SDL_Rect* clip = nullptr);
 
 	// mouse
 	void load_cursor(int page, uint8_t flags);
@@ -140,16 +141,43 @@ private:
 	int fade_color = 0;  // 0: black, 255: white
 
 	// font
-	sdl::IOStream* rw_font;
-	TTF_Font* hFont16;
-	TTF_Font* hFont24;
-	TTF_Font* hFont32;
-	TTF_Font* hFont48;
-	TTF_Font* hFont64;
+	struct FontBundle {
+		std::vector<uint8_t> bytes;
+		TTF_Font* f16 = nullptr;
+		TTF_Font* f24 = nullptr;
+		TTF_Font* f32 = nullptr;
+		TTF_Font* f48 = nullptr;
+		TTF_Font* f64 = nullptr;
+		bool scalable = false;
+
+		TTF_Font* by_size(int font_size) const {
+			switch (font_size) {
+			case 16: return f16;
+			case 24: return f24;
+			case 32: return f32;
+			case 48: return f48;
+			case 64: return f64;
+			default: return f16;
+			}
+		}
+		bool valid() const { return f16 && f24 && f32 && f48 && f64; }
+		void close() {
+			if (f16) { TTF_CloseFont(f16); f16 = nullptr; }
+			if (f24) { TTF_CloseFont(f24); f24 = nullptr; }
+			if (f32) { TTF_CloseFont(f32); f32 = nullptr; }
+			if (f48) { TTF_CloseFont(f48); f48 = nullptr; }
+			if (f64) { TTF_CloseFont(f64); f64 = nullptr; }
+			bytes.clear();
+			scalable = false;
+		}
+	};
+	FontBundle primary_font;
+	FontBundle fallback_font;
 	uint8 gaiji[188][32];
 
-	void draw_char(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color);
-	void draw_char_antialias(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color, uint8 cache[]);
+	TTF_Font* select_glyph_font(uint16 code, int font_size) const;
+	void draw_char(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color, const SDL_Rect* clip = nullptr);
+	void draw_char_antialias(ScreenId dest, int dest_x, int dest_y, uint16 code, TTF_Font* font, uint8 color, uint8 cache[], const SDL_Rect* clip = nullptr);
 
 	// mouse
 	SDL_Cursor* hCursor[10];

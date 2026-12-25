@@ -4,6 +4,7 @@
 import {openAudio} from "./audio.mjs";
 import {createDialogController} from "./dialogs.mjs";
 import {SaveStore} from "./save-store.mjs";
+import {normalizeTextHook} from "./text-hook.mjs";
 
 export const abi = "system3-host-v1";
 
@@ -69,6 +70,7 @@ export async function create(options) {
     wasmURL,
     emscriptenJsURL,
     fontURL,
+    textHook = null,
     onExit,
     onFailure,
   } = options;
@@ -79,6 +81,7 @@ export async function create(options) {
   if (!wasmURL || !emscriptenJsURL || !fontURL) {
     throw new Error("SYSTEM3_CORE_ASSETS_MISSING");
   }
+  const textHookBytes = normalizeTextHook(textHook);
 
   const doc = canvas.ownerDocument || document;
   canvas.id = "canvas";
@@ -351,6 +354,13 @@ export async function create(options) {
         mod.HEAPU8.set(fontBytes, fontPtr);
         mod._retrom_set_font_bytes(fontPtr, fontBytes.byteLength);
         mod._free(fontPtr);
+
+        if (textHookBytes && textHookBytes.byteLength > 0 && typeof mod._retrom_set_text_hook_bytes === "function") {
+          const hookPtr = mod._malloc(textHookBytes.byteLength);
+          mod.HEAPU8.set(textHookBytes, hookPtr);
+          mod._retrom_set_text_hook_bytes(hookPtr, textHookBytes.byteLength);
+          mod._free(hookPtr);
+        }
 
         for (const entry of store.entries()) {
           const pathPtr = mod.stringToNewUTF8(entry.path);

@@ -138,6 +138,10 @@ Config::Config(int argc, char *argv[])
 			save_dir = argv[++i];
 		else if (strcmp(argv[i], "-fontfile") == 0)
 			font_file = argv[++i];
+		else if (strcmp(argv[i], "-cjkfont") == 0 || strcmp(argv[i], "-cjk_font") == 0)
+			cjk_font_file = argv[++i];
+		else if (strcmp(argv[i], "-texthook_pack") == 0)
+			texthook_pack = argv[++i];
 		else if (strcmp(argv[i], "-playlist") == 0)
 			playlist = argv[++i];
 		else if (strcmp(argv[i], "-censor") == 0)

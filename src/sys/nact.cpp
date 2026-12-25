@@ -14,6 +14,7 @@
 #include "mako.h"
 #include "msgskip.h"
 #include "texthook.h"
+#include "retrom_text_hook.h"
 #include "dri.h"
 #include "config.h"
 #include "fileio.h"
@@ -360,8 +361,24 @@ void NACT::cmd_page_call()
 void NACT::cmd_set_menu()
 {
 	if (defining_menu_item()) {
-		menu_lines.push_back(std::move(*pending_menu_line));
+		std::u16string final_line = std::move(*pending_menu_line);
+		auto& hook = retrom::TextHookTable::global();
+		if (hook.is_active()) {
+			std::string translated;
+			bool matched = false;
+			if (pending_menu_raw_utf8 && !pending_menu_raw_utf8->empty()) {
+				matched = hook.translate_utf8(*pending_menu_raw_utf8, translated);
+			}
+			if (!matched && !final_line.empty()) {
+				matched = hook.translate_utf8(retrom::utf16_to_utf8(final_line), translated);
+			}
+			if (matched) {
+				final_line = retrom::utf8_to_utf16(translated);
+			}
+		}
+		menu_lines.push_back(std::move(final_line));
 		pending_menu_line.reset();
+		pending_menu_raw_utf8.reset();
 
 		TRACE("$");
 	} else {
@@ -370,6 +387,7 @@ void NACT::cmd_set_menu()
 		}
 		menu_items.emplace_back(sco.getw());
 		pending_menu_line.emplace();
+		pending_menu_raw_utf8.emplace();
 
 		if (game_id.is(GameId::GAKUEN_SENKI))
 			menu_window = 2;

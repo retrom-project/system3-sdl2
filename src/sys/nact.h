@@ -218,16 +218,19 @@ protected:
 	SDL_Point text_pos;
 	int text_origin_x;
 	int text_line_height;
+	bool text_line_translated = false;
 
 	void reset_text_pos(int x, int y) {
 		text_pos.x = text_origin_x = x;
 		text_pos.y = y;
 		text_line_height = 0;
+		text_line_translated = false;
 	}
 	void text_newline() {
 		text_pos.x = text_origin_x;
 		text_pos.y += std::max(text_style.font_size, text_line_height) + text_style.line_space;
 		text_line_height = 0;
+		text_line_translated = false;
 	}
 
 	bool draw_hankaku = false;
@@ -257,6 +260,7 @@ protected:
 
 	std::vector<std::u16string> menu_lines;
 	std::optional<std::u16string> pending_menu_line;
+	std::optional<std::string> pending_menu_raw_utf8;
 	bool defining_menu_item() const { return pending_menu_line.has_value(); }
 
 	std::string caption_verb[MAX_VERB];
@@ -297,6 +301,7 @@ protected:
 
 private:
 	std::u16string decode_text(std::string_view string);
+	std::u16string translate_or_decode_text(std::string_view raw, bool* out_translated = nullptr);
 
 	void pump_events();
 	void handle_event(SDL_Event e);

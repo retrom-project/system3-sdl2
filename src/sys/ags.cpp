@@ -11,10 +11,13 @@
 #include "game_id.h"
 #include "config.h"
 #include "fileio.h"
+#include "retrom_font.h"
+#include "retrom_text_hook.h"
 #include "debugger/debugger.h"
 #ifdef __EMSCRIPTEN__
 #include "nact.h"
 #include "retrom_host.h"
+#include "retrom_wasmfs.h"
 #endif
 
 extern SDL_Window* g_window;
@@ -38,6 +41,69 @@ SDL_Texture* create_scanline_texture(SDL_Renderer* renderer, int width, int heig
 	SDL_SetTextureBlendMode(tx, SDL_BLENDMODE_BLEND);
 	sdl::DestroySurface(sf);
 	return tx;
+}
+
+bool read_stream_all(sdl::IOStream* stream, std::vector<uint8_t>& out)
+{
+	if (!stream) return false;
+	out.clear();
+	int64_t end = sdl::SeekIO(stream, 0, SEEK_END);
+	if (end > 0) {
+		sdl::SeekIO(stream, 0, SEEK_SET);
+		out.resize(static_cast<size_t>(end));
+		size_t got = sdl::ReadIO(stream, out.data(), out.size());
+		out.resize(got);
+		return !out.empty();
+	}
+	sdl::SeekIO(stream, 0, SEEK_SET);
+	uint8_t chunk[16384];
+	for (;;) {
+		size_t got = sdl::ReadIO(stream, chunk, sizeof(chunk));
+		if (got == 0) break;
+		out.insert(out.end(), chunk, chunk + got);
+	}
+	return !out.empty();
+}
+
+TTF_Font* open_size_from_memory(const std::vector<uint8_t>& bytes, int size, long face_index)
+{
+	if (bytes.empty()) return nullptr;
+	sdl::IOStream* rw = sdl::IOFromConstMem(bytes.data(), bytes.size());
+	if (!rw) return nullptr;
+	TTF_Font* f = ttf::OpenFontIndexIO(rw, size, face_index, true);
+	if (!f && face_index != 0) {
+		rw = sdl::IOFromConstMem(bytes.data(), bytes.size());
+		if (rw) {
+			f = ttf::OpenFontIndexIO(rw, size, 0, true);
+		}
+	}
+	return f;
+}
+
+template <typename Bundle>
+bool load_font_bundle_from_stream(sdl::IOStream* stream, Bundle& bundle)
+{
+	bundle.close();
+	if (!stream) return false;
+	bool read_ok = read_stream_all(stream, bundle.bytes);
+	sdl::CloseIO(stream);
+	if (!read_ok) {
+		bundle.close();
+		return false;
+	}
+	bundle.scalable = retrom::font_bytes_is_scalable(bundle.bytes.data(), bundle.bytes.size(), 0);
+	// Pin variable fonts (e.g. NotoSansSC[wght].ttf) to regular wght=400.0 via FreeType named instance index.
+	long face_index = retrom::font_bytes_regular_face_index(bundle.bytes.data(), bundle.bytes.size(), 0);
+	bundle.f16 = open_size_from_memory(bundle.bytes, 16, face_index);
+	bundle.f24 = open_size_from_memory(bundle.bytes, 24, face_index);
+	bundle.f32 = open_size_from_memory(bundle.bytes, 32, face_index);
+	bundle.f48 = open_size_from_memory(bundle.bytes, 48, face_index);
+	bundle.f64 = open_size_from_memory(bundle.bytes, 64, face_index);
+	if (!bundle.valid()) {
+		bundle.close();
+		return false;
+	}
+	return true;
 }
 
 } // namespace
@@ -77,31 +143,79 @@ AGS::AGS(const Config& config, const GameId& game_id) : game_id(game_id)
 
 	// フォント
 	TTF_Init();
+	FontBundle game_bundle;
+	bool has_game_font = false;
 	if (!config.font_file.empty()) {
-		rw_font = open_file(config.font_file.c_str());
-#ifdef __EMSCRIPTEN__
-		if (!rw_font) {
-			WARNING("Cannot open font file %s; falling back to bundled font", config.font_file.c_str());
-			rw_font = open_resource(FONT_RESOURCE_NAME, "fonts");
+		sdl::IOStream* game_rw = open_file(config.font_file.c_str());
+		if (game_rw) {
+			has_game_font = load_font_bundle_from_stream(game_rw, game_bundle);
 		}
-#endif
-		if (!rw_font)
+		if (!has_game_font) {
+#ifdef __EMSCRIPTEN__
+			WARNING("Cannot open font file %s; falling back to bundled font", config.font_file.c_str());
+#else
 			sys_error("Cannot open font file %s", config.font_file.c_str());
-	} else {
-		rw_font = open_resource(FONT_RESOURCE_NAME, "fonts");
-		if (!rw_font)
-			sys_error("Cannot open default font");
+#endif
+		}
 	}
-	hFont16 = ttf::OpenFontIO(rw_font, 16);
-	sdl::SeekIO(rw_font, 0, SEEK_SET);
-	hFont24 = ttf::OpenFontIO(rw_font, 24);
-	sdl::SeekIO(rw_font, 0, SEEK_SET);
-	hFont32 = ttf::OpenFontIO(rw_font, 32);
-	sdl::SeekIO(rw_font, 0, SEEK_SET);
-	hFont48 = ttf::OpenFontIO(rw_font, 48);
-	sdl::SeekIO(rw_font, 0, SEEK_SET);
-	hFont64 = ttf::OpenFontIO(rw_font, 64);
-	if (!hFont16 || !hFont24 || !hFont32 || !hFont48 || !hFont64) {
+
+	FontBundle cjk_bundle;
+	bool has_cjk_font = false;
+	if (!config.cjk_font_file.empty()) {
+		sdl::IOStream* cjk_rw = open_file(config.cjk_font_file.c_str());
+		if (cjk_rw) {
+			has_cjk_font = load_font_bundle_from_stream(cjk_rw, cjk_bundle);
+		}
+	}
+#ifdef __EMSCRIPTEN__
+	if (!has_cjk_font) {
+		const char* host_cjk_path = retrom_get_cjk_font_path();
+		if (host_cjk_path && *host_cjk_path) {
+			sdl::IOStream* cjk_rw = sdl::IOFromFile(host_cjk_path, "rb");
+			if (cjk_rw) {
+				has_cjk_font = load_font_bundle_from_stream(cjk_rw, cjk_bundle);
+			}
+		}
+	}
+#endif
+	if (!has_cjk_font) {
+		sdl::IOStream* default_rw = open_resource(FONT_RESOURCE_NAME, "fonts");
+		if (default_rw) {
+			has_cjk_font = load_font_bundle_from_stream(default_rw, cjk_bundle);
+		}
+	}
+
+	bool game_covers_sc = has_game_font && game_bundle.scalable &&
+		retrom::probe_sc_coverage([&](uint32_t cp) {
+			return ttf::GlyphIsProvided(game_bundle.f16, cp);
+		});
+	bool font_priority = retrom::TextHookTable::global().font_priority();
+	retrom::FontRoleChoice role = retrom::choose_font_roles(
+		has_game_font, has_game_font && game_bundle.scalable, game_covers_sc,
+		has_cjk_font, font_priority);
+
+	switch (role) {
+	case retrom::FontRoleChoice::KeepGamePrimaryWithCjkFallback:
+		primary_font = std::move(game_bundle);
+		fallback_font = std::move(cjk_bundle);
+		break;
+	case retrom::FontRoleChoice::SwitchToCjkPrimary:
+		primary_font = std::move(cjk_bundle);
+		if (has_game_font && game_bundle.scalable) {
+			fallback_font = std::move(game_bundle);
+		} else {
+			game_bundle.close();
+		}
+		break;
+	case retrom::FontRoleChoice::UseCjkOnly:
+		primary_font = std::move(cjk_bundle);
+		break;
+	case retrom::FontRoleChoice::UseGameOnly:
+		primary_font = std::move(game_bundle);
+		break;
+	}
+
+	if (!primary_font.valid()) {
 		sys_error("Cannot open font: %s", SDL_GetError());
 	}
 	if (config.no_antialias)
@@ -219,14 +333,8 @@ AGS::~AGS()
 	}
 
 	// フォント開放
-	if (rw_font) {
-		TTF_CloseFont(hFont16);
-		TTF_CloseFont(hFont24);
-		TTF_CloseFont(hFont32);
-		TTF_CloseFont(hFont48);
-		TTF_CloseFont(hFont64);
-		sdl::CloseIO(rw_font);
-	}
+	primary_font.close();
+	fallback_font.close();
 
 	sdl::DestroyPalette(program_palette);
 
